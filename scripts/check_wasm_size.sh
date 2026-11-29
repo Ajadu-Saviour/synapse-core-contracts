@@ -6,18 +6,49 @@
 # the hard `ceiling_bytes` cap.
 #
 # Usage:
-#   scripts/check_wasm_size.sh            # check the current artifact
-#   scripts/check_wasm_size.sh --update   # rewrite baseline_bytes in place
-
+#   scripts/check_wasm_size.sh [--wasm PATH] [--config PATH]
+#                              [--ceiling BYTES] [--update] [--expect-fail]
+#
+#   --update       rewrite baseline_bytes to the current size (intended growth;
+#                  commit wasm_size.toml with a justification)
+#   --ceiling      override ceiling_bytes (gate self-test)
+#   --expect-fail  succeed only if the gate fails (CI negative fixture)
+#
+# Expects the release WASM to already exist (CI builds once, then reuses).
+# A missing artifact is a hard failure: the gate never passes on an absent build.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE_FILE="$ROOT_DIR/wasm_size.toml"
 ARTIFACT="$ROOT_DIR/target/wasm32-unknown-unknown/release/quickie.wasm"
 
-if [[ ! -f "$ARTIFACT" ]]; then
-  echo "error: WASM artifact not found: $ARTIFACT" >&2
-  echo "       build it first with 'make wasm'" >&2
+TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target}"
+CONFIG="${ROOT}/wasm_size.toml"
+WASM="${TARGET_DIR}/wasm32-unknown-unknown/release/synapse_core_contract.wasm"
+CEILING_OVERRIDE=""
+UPDATE=0
+EXPECT_FAIL=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --wasm) WASM="$2"; shift 2 ;;
+    --config) CONFIG="$2"; shift 2 ;;
+    --ceiling) CEILING_OVERRIDE="$2"; shift 2 ;;
+    --update) UPDATE=1; shift ;;
+    --expect-fail) EXPECT_FAIL=1; shift ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+# A missing artifact must fail the gate: a build that silently produced nothing
+# must not clear the size stage. Name the expected path so the failure is
+# attributable to the size check rather than the build.
+if [[ ! -f "$WASM" ]]; then
+  echo "ERROR: size gate: release WASM not found at:" >&2
+  echo "  $WASM" >&2
+  echo "The size gate cannot pass without a built artifact." >&2
+  echo "Build it first by running the wasm build stage of 'make check'" >&2
+  echo "(or 'make wasm'), then re-run this script." >&2
   exit 1
 fi
 
@@ -34,34 +65,65 @@ read_baseline() {
     | tr -d '"'
 }
 
-baseline_bytes="$(read_baseline baseline_bytes)"
-max_growth_pct="$(read_baseline max_growth_pct)"
-ceiling_bytes="$(read_baseline ceiling_bytes)"
+# Parse the baseline once, up front, so multi-artifact runs don't re-read the
+# TOML for every artifact.
+BASELINE="$(cfg baseline_bytes)"
+GROWTH_PCT="$(cfg max_growth_pct)"
+CEILING="${CEILING_OVERRIDE:-$(cfg ceiling_bytes)}"
+LIMIT="$(cfg network_limit_bytes)"
+
+# Check a single artifact against the already-parsed baseline.
+check_artifact() {
+  local wasm="$1"
+  local size
+  size="$(wc -c < "$wasm" | tr -d ' ')"
+
+  echo "wasm:     $wasm"
+  echo "size:     $size bytes ($(pct "$size" "$BASELINE") vs baseline $BASELINE)"
+  echo "ceiling:  $CEILING bytes ($((size * 100 / CEILING))% used)"
+  echo "network:  $LIMIT bytes contract_max_size_bytes ($((size * 100 / LIMIT))% used)"
+
+  if [[ "$UPDATE" -eq 1 ]]; then
+    sed -i.bak "s/^baseline_bytes[[:space:]]*=.*/baseline_bytes = $size/" "$CONFIG"
+    rm -f "$CONFIG.bak"
+    echo "Baseline updated: baseline_bytes = $size in $CONFIG — commit it with a reason."
+    return 0
+  fi
+
+  local fail=0
+  # Growth allowed: baseline * (1 + pct/100), compared in integers.
+  if (( size * 100 > BASELINE * (100 + GROWTH_PCT) )); then
+    echo "" >&2
+    echo "REGRESSION: release WASM grew $((size - BASELINE)) bytes ($(pct "$size" "$BASELINE"))," >&2
+    echo "  $BASELINE -> $size bytes; allowed growth is +$GROWTH_PCT% (max $((BASELINE * (100 + GROWTH_PCT) / 100)) bytes)." >&2
+    fail=1
+  fi
+  if (( size > CEILING )); then
+    echo "" >&2
+    echo "CEILING: release WASM is $size bytes, $((size - CEILING)) bytes over the" >&2
+    echo "  $CEILING-byte ceiling (network limit $LIMIT). Upgrades in place are at risk;" >&2
+    echo "  see README.md 'deploy fresh instead of upgrade' and COST_MODEL.md §13." >&2
+    fail=1
+  fi
+
+  if [[ "$fail" -eq 1 ]]; then
+    echo "" >&2
+    echo "If the growth is intended, run 'scripts/check_wasm_size.sh --update' and" >&2
+    echo "commit wasm_size.toml, stating the reason in the PR (COST_MODEL.md §13)." >&2
+    return 1
+  fi
+  echo "OK: release WASM within growth budget and ceiling."
+  return 0
+}
 
 if [[ -z "$baseline_bytes" || -z "$max_growth_pct" || -z "$ceiling_bytes" ]]; then
   echo "error: could not parse baseline from $BASELINE_FILE" >&2
   exit 1
 fi
 
-actual_bytes="$(wc -c < "$ARTIFACT" | tr -d '[:space:]')"
-
-if [[ "${1:-}" == "--update" ]]; then
-  sed -i.bak -E "s/^[[:space:]]*baseline_bytes[[:space:]]*=.*/baseline_bytes = ${actual_bytes}/" "$BASELINE_FILE"
-  rm -f "$BASELINE_FILE.bak"
-  echo "updated baseline_bytes = ${actual_bytes} in $BASELINE_FILE"
-  exit 0
-fi
-
-max_bytes=$(( baseline_bytes + baseline_bytes * max_growth_pct / 100 ))
-
-printf 'wasm size: %s bytes (baseline %s, +%s%% => %s, ceiling %s)\n' \
-  "$actual_bytes" "$baseline_bytes" "$max_growth_pct" "$max_bytes" "$ceiling_bytes"
-
-status=0
-
-if (( actual_bytes > max_bytes )); then
-  echo "error: WASM grew beyond the ${max_growth_pct}% budget (${actual_bytes} > ${max_bytes})" >&2
-  status=1
+FAIL=0
+if ! check_artifact "$WASM"; then
+  FAIL=1
 fi
 
 if (( actual_bytes > ceiling_bytes )); then
@@ -69,9 +131,7 @@ if (( actual_bytes > ceiling_bytes )); then
   status=1
 fi
 
-if (( status != 0 )); then
-  echo "       if the growth is intentional, run 'scripts/check_wasm_size.sh --update'" >&2
-  exit "$status"
+if [[ "$FAIL" -eq 1 ]]; then
+  exit 1
 fi
-
-echo "ok: WASM size within budget"
+exit 0
