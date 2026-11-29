@@ -15,8 +15,6 @@
 
 mod admin;
 mod events;
-mod migration;
-mod relay_signer;
 mod storage;
 mod types;
 mod validation;

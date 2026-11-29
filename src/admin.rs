@@ -1,4 +1,4 @@
-//! Shared role-based access-control helpers.
+//! Role-based access-control guards.
 //!
 //! Every admin-gated entry point delegates here instead of reimplementing its
 //! own `require_auth()` logic. One helper per *shape* of check:
@@ -29,7 +29,7 @@
 //!
 //! These variants are documented in `docs/error-codes.md`.
 
-use soroban_sdk::{Address, Env};
+use soroban_sdk::Address;
 
 use crate::types::ContractError;
 
@@ -46,11 +46,10 @@ pub fn require_admin(env: &Env, caller: &Address, admin: &Address) -> Result<(),
     if caller != admin {
         return Err(ContractError::NotAdmin);
     }
-    let _ = env;
     Ok(())
 }
 
-/// Requires that `caller` is either the stored `relay_signer` or the `admin`.
+/// Requires that `caller` is the relay signer or the admin.
 ///
 /// Authenticates `caller` exactly once via `require_auth()`, then accepts the
 /// call if the caller matches either identity. A caller that is both admin and
@@ -61,7 +60,6 @@ pub fn require_admin(env: &Env, caller: &Address, admin: &Address) -> Result<(),
 /// - [`ContractError::NotRelayOrAdmin`] — caller is neither the relay signer
 ///   nor the admin.
 pub fn require_relay_or_admin(
-    env: &Env,
     caller: &Address,
     admin: &Address,
     relay_signer: &Address,
@@ -70,11 +68,10 @@ pub fn require_relay_or_admin(
     if caller != admin && caller != relay_signer {
         return Err(ContractError::NotRelayOrAdmin);
     }
-    let _ = env;
     Ok(())
 }
 
-/// Requires that `caller` is the stored `pending_admin`.
+/// Requires that `caller` is the pending admin.
 ///
 /// Used by the two-step admin transfer's accept step. Authenticates `caller`
 /// via `require_auth()` and then compares it against `pending_admin`. Returns
@@ -84,7 +81,6 @@ pub fn require_relay_or_admin(
 /// # Errors
 /// - [`ContractError::NotPendingAdmin`] — caller is not the pending admin.
 pub fn require_pending_admin(
-    env: &Env,
     caller: &Address,
     pending_admin: &Address,
 ) -> Result<(), ContractError> {
@@ -92,11 +88,10 @@ pub fn require_pending_admin(
     if caller != pending_admin {
         return Err(ContractError::NotPendingAdmin);
     }
-    let _ = env;
     Ok(())
 }
 
-/// Requires that `caller` is the stored emergency `guardian`.
+/// Requires that `caller` is the emergency guardian.
 ///
 /// Used by the guardian emergency admin revocation entry point described in
 /// `docs/adr/0004-guardian-emergency-admin-revocation.md`. Authenticates
@@ -120,6 +115,5 @@ pub fn require_guardian(
     if caller != guardian {
         return Err(ContractError::NotGuardian);
     }
-    let _ = env;
     Ok(())
 }
