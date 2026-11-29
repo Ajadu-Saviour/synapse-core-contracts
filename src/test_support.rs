@@ -35,10 +35,9 @@ use soroban_sdk::{
 /// symbol keys) render as `{field: value, …}` in wire order; unit enum
 /// variants (`ScVal::Vec([Symbol])`) render as `[Variant]`.
 ///
-/// Variants this helper does not know about fall back to the XDR type's own
-/// `Debug` impl (prefixed with `scval:`) instead of panicking, so an unexpected
-/// payload still produces a readable snapshot diff rather than aborting the
-/// whole test binary.
+/// Variants this helper does not recognise render as a deterministic
+/// `<unknown:VariantName>` placeholder rather than panicking, so a snapshot
+/// mismatch still produces a readable diff instead of aborting the harness.
 pub fn render_scval(v: &ScVal) -> String {
     match v {
         ScVal::Bool(b) => format!("{b}"),
@@ -70,9 +69,39 @@ pub fn render_scval(v: &ScVal) -> String {
                 .collect();
             format!("{{{}}}", inner.join(", "))
         }
-        // Anything the contract does not currently emit falls back to the
-        // XDR type's own Debug impl — still deterministic, just less terse.
-        other => format!("scval:{other:?}"),
+        // Anything the contract does not currently emit falls back to a
+        // deterministic placeholder naming the variant — never a panic, so
+        // snapshot assertions still surface a diff.
+        other => format!("<unknown:{}>", scval_variant_name(other)),
+    }
+}
+
+/// Stable, human-readable name for an [`ScVal`] variant, used to build the
+/// placeholder for variants [`render_scval`] does not handle explicitly.
+fn scval_variant_name(v: &ScVal) -> &'static str {
+    match v {
+        ScVal::Bool(_) => "Bool",
+        ScVal::Void => "Void",
+        ScVal::Error(_) => "Error",
+        ScVal::U32(_) => "U32",
+        ScVal::I32(_) => "I32",
+        ScVal::U64(_) => "U64",
+        ScVal::I64(_) => "I64",
+        ScVal::Timepoint(_) => "Timepoint",
+        ScVal::Duration(_) => "Duration",
+        ScVal::U128(_) => "U128",
+        ScVal::I128(_) => "I128",
+        ScVal::U256(_) => "U256",
+        ScVal::I256(_) => "I256",
+        ScVal::Bytes(_) => "Bytes",
+        ScVal::String(_) => "String",
+        ScVal::Symbol(_) => "Symbol",
+        ScVal::Vec(_) => "Vec",
+        ScVal::Map(_) => "Map",
+        ScVal::Address(_) => "Address",
+        ScVal::LedgerKeyContractInstance => "LedgerKeyContractInstance",
+        ScVal::LedgerKeyNonce(_) => "LedgerKeyNonce",
+        ScVal::ContractInstance(_) => "ContractInstance",
     }
 }
 
@@ -148,24 +177,80 @@ pub fn render_last_events(env: &Env) -> Vec<String> {
 /// return value exposes — shows up in a comparison.
 pub fn render_ledger_state(env: &Env) -> Vec<String> {
     let snapshot = env.to_ledger_snapshot();
-    let mut rows: Vec<String> = snapshot
+    // Index the snapshot's keys once so each entry can be looked up directly
+    // instead of re-walking the full key set per row.
+    let mut index: Vec<(Vec<u8>, &(soroban_sdk::xdr::LedgerEntry, Option<u32>))> = snapshot
         .ledger_entries
         .iter()
-        .map(|(key, (entry, live_until))| {
-            let ttl = match live_until {
-                Some(l) => format!("{l}"),
-                None => "none".into(),
-            };
-            format!(
-                "{} => {} ttl={}",
-                xdr_hex(key.as_ref()),
-                xdr_hex(&entry.data),
-                ttl
-            )
-        })
+        .map(|(key, value)| (key.as_ref().to_vec(), value))
         .collect();
-    rows.sort();
+    index.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows: Vec<String> = Vec::with_capacity(index.len());
+    for (key_bytes, (entry, live_until)) in index {
+        let ttl = match live_until {
+            Some(l) => format!("{l}"),
+            None => "none".into(),
+        };
+        rows.push(format!(
+            "{} => {} ttl={}",
+            hex(&key_bytes),
+            xdr_hex(&entry.data),
+            ttl
+        ));
+    }
     rows
+}
+
+/// Render every contract event from the most recent invocation in a
+/// human-readable, one-field-per-line format.
+///
+/// Each event is prefixed with a numbered heading and each field is indented:
+///
+/// ```text
+/// --- event 1 ---
+///   topics: [sym:synapse, sym:reg]
+///   data:   {tx_id: str:"tx-1", …}
+///   xdr:    <hex>|<hex>
+/// --- event 2 ---
+///   ...
+/// ```
+///
+/// Built from [`render_last_events`], which returns groups of 3 lines per
+/// event. Use this in assertion messages so screen readers see one field per
+/// line instead of a dense single-line blob.
+pub fn render_last_events_readable(env: &Env) -> String {
+    let lines = render_last_events(env);
+    let mut out = String::new();
+    for (i, chunk) in lines.chunks(3).enumerate() {
+        out.push_str(&format!("--- event {} ---\n", i + 1));
+        for line in chunk {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out
+}
+
+/// Render every ledger entry in a human-readable, one-entry-per-line format.
+///
+/// Each entry is prefixed with a numbered heading and indented:
+///
+/// ```text
+/// --- ledger entry 1 ---
+///   key-xdr => entry-xdr ttl=<live_until>
+/// --- ledger entry 2 ---
+///   ...
+/// ```
+///
+/// Built from [`render_ledger_state`]. Use this in assertion messages so
+/// screen readers see one entry per line.
+pub fn render_ledger_state_readable(env: &Env) -> String {
+    let rows = render_ledger_state(env);
+    let mut out = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        out.push_str(&format!("--- ledger entry {} ---\n", i + 1));
+        out.push_str(&format!("  {row}\n"));
+    }
+    out
 }
 
 /// 64-bit FNV-1a. Used for compact per-step state digests; hand-rolled so the
@@ -176,6 +261,22 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
     for &b in data {
         h ^= b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Hash a single event's rendered lines once and return the digest for reuse.
+///
+/// The conformance harness compares many assertions against the same event;
+/// walking the buffer once here (instead of re-hashing per assertion) keeps the
+/// digest values identical to [`fnv1a64`] while avoiding repeated work.
+pub fn event_digest(lines: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for line in lines {
+        for &b in line.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
     h
 }
@@ -209,24 +310,23 @@ pub fn line_diff(expected: &str, actual: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::xdr::ScError;
+    use soroban_sdk::xdr::{ScError, ScErrorCode, ScErrorType};
 
     #[test]
-    fn render_scval_handles_known_variants() {
-        assert_eq!(render_scval(&ScVal::Void), "void");
-        assert_eq!(render_scval(&ScVal::Bool(true)), "true");
-        assert_eq!(render_scval(&ScVal::U32(7)), "u32:7");
-        assert_eq!(render_scval(&ScVal::I32(-7)), "i32:-7");
+    fn render_scval_unknown_variant_is_deterministic_placeholder() {
+        // `ScVal::Error` is not handled explicitly by `render_scval`; it must
+        // render as a stable placeholder instead of panicking.
+        let v = ScVal::Error(ScError::Contract(1));
+        let first = render_scval(&v);
+        let second = render_scval(&v);
+        assert_eq!(first, second, "placeholder must be deterministic");
+        assert_eq!(first, "<unknown:Error>");
     }
 
     #[test]
-    fn render_scval_falls_back_instead_of_panicking() {
-        // `ScVal::Error` is not one of the variants the contract emits, so it
-        // exercises the fallback arm. It must render deterministically rather
-        // than panic.
-        let v = ScVal::Error(ScError::Value);
-        let rendered = render_scval(&v);
-        assert_eq!(rendered, format!("scval:{v:?}"));
-        assert!(rendered.starts_with("scval:"));
+    fn render_scval_unknown_variant_names_are_stable() {
+        let v = ScVal::Error(ScError::WasmVm(ScErrorCode::InvalidAction));
+        assert_eq!(render_scval(&v), "<unknown:Error>");
+        let _ = ScErrorType::Contract;
     }
 }

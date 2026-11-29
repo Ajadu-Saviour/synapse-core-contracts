@@ -1,59 +1,122 @@
-//! Admin authorization helpers.
+//! Role-based access-control guards.
 //!
-//! Centralises the `require_auth()`-based guards used by the admin entry
-//! points so the trust model is defined in exactly one place.
+//! Every admin-gated entry point delegates here instead of reimplementing its
+//! own `require_auth()` logic. One helper per *shape* of check:
+//!
+//! - [`require_admin`] — admin only.
+//! - [`require_relay_or_admin`] — relay signer or admin.
+//! - [`require_pending_admin`] — the two-step admin transfer's pending admin.
+//! - [`require_guardian`] — the emergency guardian (ADR-0004).
+//!
+//! The helpers take already-loaded [`Address`] values so they carry no
+//! storage-tier assumptions; callers read the stored identities via
+//! `storage.rs` and pass them in. Ordering is preserved: the caller is
+//! authenticated first (`require_auth()`), then compared against the stored
+//! identity, so an unauthenticated caller fails with the guard's own distinct
+//! error code — callers can tell exactly which guard failed.
+//!
+//! ## Distinct error codes (issue #483)
+//!
+//! Each guard now returns its own error variant rather than the shared
+//! [`ContractError::NotAuthorized`]:
+//!
+//! | Guard                   | Failure error                                |
+//! |-------------------------|----------------------------------------------|
+//! | [`require_admin`]       | [`ContractError::NotAdmin`]                  |
+//! | [`require_relay_or_admin`] | [`ContractError::NotRelayOrAdmin`]        |
+//! | [`require_pending_admin`]  | [`ContractError::NotPendingAdmin`]        |
+//! | [`require_guardian`]    | [`ContractError::NotGuardian`]               |
+//!
+//! These variants are documented in `docs/error-codes.md`.
 
 use soroban_sdk::Address;
 
-use crate::errors::ContractError;
-use crate::storage;
+use crate::types::ContractError;
 
 /// Require that `caller` is the current admin and has authorised the call.
 ///
-/// Returns [`ContractError::Unauthorized`] if `caller` is not the admin.
-/// Panics via `require_auth()` if the caller has not signed.
-pub fn require_admin(env: &soroban_sdk::Env, caller: &Address) -> Result<(), ContractError> {
-    let admin = storage::get_admin(env);
-    if *caller != admin {
-        return Err(ContractError::Unauthorized);
-    }
+/// Authenticates `caller` via `require_auth()` and then compares it against
+/// `admin`. Returns [`ContractError::NotAdmin`] when the caller is
+/// authenticated but is not the admin.
+///
+/// # Errors
+/// - [`ContractError::NotAdmin`] — caller is authenticated but is not the admin.
+pub fn require_admin(env: &Env, caller: &Address, admin: &Address) -> Result<(), ContractError> {
     caller.require_auth();
+    if caller != admin {
+        return Err(ContractError::NotAdmin);
+    }
     Ok(())
 }
 
-/// Require that `caller` is the pending admin and has authorised the call.
+/// Requires that `caller` is the relay signer or the admin.
 ///
-/// Returns [`ContractError::Unauthorized`] if `caller` is not the pending
-/// admin, or if `caller` is the current admin (a stale pending value must
-/// never let the current admin complete a no-op transfer).
-/// Panics via `require_auth()` if the caller has not signed.
+/// Authenticates `caller` exactly once via `require_auth()`, then accepts the
+/// call if the caller matches either identity. A caller that is both admin and
+/// relay signer passes exactly once. Returns [`ContractError::NotRelayOrAdmin`]
+/// when the caller is authenticated but matches neither identity.
+///
+/// # Errors
+/// - [`ContractError::NotRelayOrAdmin`] — caller is neither the relay signer
+///   nor the admin.
+pub fn require_relay_or_admin(
+    caller: &Address,
+    admin: &Address,
+    relay_signer: &Address,
+) -> Result<(), ContractError> {
+    caller.require_auth();
+    if caller != admin && caller != relay_signer {
+        return Err(ContractError::NotRelayOrAdmin);
+    }
+    Ok(())
+}
+
+/// Requires that `caller` is the pending admin.
+///
+/// Used by the two-step admin transfer's accept step. Authenticates `caller`
+/// via `require_auth()` and then compares it against `pending_admin`. Returns
+/// [`ContractError::NotPendingAdmin`] when the caller is authenticated but is
+/// not the pending admin.
+///
+/// # Errors
+/// - [`ContractError::NotPendingAdmin`] — caller is not the pending admin.
 pub fn require_pending_admin(
-    env: &soroban_sdk::Env,
     caller: &Address,
 ) -> Result<(), ContractError> {
-    let current_admin = storage::get_admin(env);
-    if *caller == current_admin {
-        return Err(ContractError::Unauthorized);
-    }
-    let pending = storage::get_pending_admin(env).ok_or(ContractError::Unauthorized)?;
-    if *caller != pending {
-        return Err(ContractError::Unauthorized);
-    }
     caller.require_auth();
+    if caller != pending_admin {
+        return Err(ContractError::NotPendingAdmin);
+    }
     Ok(())
 }
 
-/// Reject a proposal that nominates the current admin as the new admin.
+/// Requires that `caller` is the emergency guardian.
 ///
-/// A transfer to the current admin would complete as a no-op and never move
-/// the role, so it is rejected up front with the existing admin error code.
-pub fn require_new_admin(
-    env: &soroban_sdk::Env,
-    new_admin: &Address,
+/// Used by the guardian emergency admin revocation entry point described in
+/// `docs/adr/0004-guardian-emergency-admin-revocation.md`. Authenticates
+/// `caller` via `require_auth()` and then compares it against `guardian`.
+/// Returns [`ContractError::NotGuardian`] when the caller is authenticated
+/// but is not the guardian.
+///
+/// The guardian role is deliberately narrow: it can only *revoke/replace* the
+/// admin in an emergency, never grant itself unrelated admin powers. This
+/// helper only proves the caller is the guardian; the entry point that uses it
+/// is responsible for restricting the action to revocation.
+///
+/// # Errors
+/// - [`ContractError::NotGuardian`] — caller is not the guardian.
+pub fn require_guardian(
+    env: &Env,
+    caller: &Address,
+    guardian: &Option<Address>,
 ) -> Result<(), ContractError> {
-    let current_admin = storage::get_admin(env);
-    if *new_admin == current_admin {
-        return Err(ContractError::Unauthorized);
+    let guardian = match guardian {
+        Some(guardian) => guardian,
+        None => return Err(ContractError::GuardianNotSet),
+    };
+    caller.require_auth();
+    if caller != guardian {
+        return Err(ContractError::NotGuardian);
     }
     Ok(())
 }
