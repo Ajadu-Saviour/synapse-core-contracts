@@ -88,6 +88,16 @@ git config core.hooksPath .git-hooks
 Run it once per clone. You can confirm it took effect with
 `git config core.hooksPath`, which should print `.git-hooks`.
 
+If you prefer to install the hook manually, run:
+
+```bash
+git config core.hooksPath .git-hooks
+```
+
+This is the same command `make setup` uses; the hook lives at
+`.git-hooks/pre-commit`. When a check fails, the hook prints the command that
+fixes it (`cargo fmt --all` for formatting, `cargo clippy --fix` for lints).
+
 ### Full check suite
 
 ```bash
@@ -126,6 +136,13 @@ Run this before committing if `make fmt` fails.
 - Write tests in `tests.rs` (or a dedicated `test_*.rs` file for a focused
   concern). One test per entry-point as a minimum; edge cases go in the same
   module.
+
+### Changing an event
+
+When adding or changing an event in `src/events.rs`, you must also update
+`event_conformance_manifest.toml`. The conformance test in
+`src/test_events_conformance.rs` validates every event definition against
+that manifest and will fail CI if the manifest is not kept in sync.
 
 ### Lints
 
