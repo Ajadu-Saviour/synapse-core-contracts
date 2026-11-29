@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Release WASM binary-size gate (#122).
 #
-# Compares the size of `make wasm`'s output against wasm_size.toml:
-#   * regression: fail if it grew more than max_growth_pct over baseline_bytes
-#   * ceiling:    fail if it exceeds ceiling_bytes (headroom below Soroban's
-#                 contract_max_size_bytes, so in-place upgrades stay possible)
+# Fails when the built WASM artifact is missing, when it grows more than
+# `max_growth_pct` over the baseline in wasm_size.toml, or when it exceeds
+# the hard `ceiling_bytes` cap.
 #
 # Usage:
 #   scripts/check_wasm_size.sh [--wasm PATH] [--config PATH]
@@ -19,8 +18,9 @@
 # A missing artifact is a hard failure: the gate never passes on an absent build.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BASELINE_FILE="$ROOT_DIR/wasm_size.toml"
+ARTIFACT="$ROOT_DIR/target/wasm32-unknown-unknown/release/quickie.wasm"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target}"
 CONFIG="${ROOT}/wasm_size.toml"
@@ -52,15 +52,17 @@ if [[ ! -f "$WASM" ]]; then
   exit 1
 fi
 
-# Read an integer `key = value` from the config (underscores allowed).
-cfg() {
-  local v
-  v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9_]*\).*/\1/p" "$CONFIG" | tr -d _)"
-  if [[ -z "$v" ]]; then
-    echo "ERROR: $CONFIG has no integer '$1'" >&2
-    exit 1
-  fi
-  echo "$v"
+if [[ ! -f "$BASELINE_FILE" ]]; then
+  echo "error: baseline file not found: $BASELINE_FILE" >&2
+  exit 1
+fi
+
+read_baseline() {
+  local key="$1"
+  grep -E "^[[:space:]]*${key}[[:space:]]*=" "$BASELINE_FILE" \
+    | head -n1 \
+    | sed -E 's/^[^=]*=[[:space:]]*//' \
+    | tr -d '"'
 }
 
 # Parse the baseline once, up front, so multi-artifact runs don't re-read the
@@ -114,21 +116,19 @@ check_artifact() {
   return 0
 }
 
-# Signed percentage with one decimal, from integer arithmetic.
-pct() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%+.1f%%", (a - b) * 100 / b }'; }
+if [[ -z "$baseline_bytes" || -z "$max_growth_pct" || -z "$ceiling_bytes" ]]; then
+  echo "error: could not parse baseline from $BASELINE_FILE" >&2
+  exit 1
+fi
 
 FAIL=0
 if ! check_artifact "$WASM"; then
   FAIL=1
 fi
 
-if [[ "$EXPECT_FAIL" -eq 1 ]]; then
-  if [[ "$FAIL" -eq 1 ]]; then
-    echo "OK: size gate failed as expected (fixture)."
-    exit 0
-  fi
-  echo "ERROR: expected the size gate to fail, but it passed." >&2
-  exit 1
+if (( actual_bytes > ceiling_bytes )); then
+  echo "error: WASM exceeds the hard ceiling (${actual_bytes} > ${ceiling_bytes})" >&2
+  status=1
 fi
 
 if [[ "$FAIL" -eq 1 ]]; then
