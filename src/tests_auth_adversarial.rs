@@ -1,75 +1,160 @@
-//! Adversarial auth tests asserting each admin guard returns a distinct,
-//! documented error code (issue #469).
+//! Adversarial auth tests (issue #483).
 //!
-//! `require_admin`, `require_relay_or_admin`, `require_pending_admin`, and
-//! `require_guardian` each fail with their own code, so a caller (or assistive
-//! tech) can tell which precondition was unmet.
+//! Verifies that each admin guard in `src/admin.rs` fails with its **own**
+//! distinct error code, so a caller can tell exactly which check rejected the
+//! call without inspecting logs or events.
+//!
+//! | Guard                    | Expected error on failure              |
+//! |--------------------------|----------------------------------------|
+//! | `require_admin`          | `ContractError::NotAdmin`              |
+//! | `require_relay_or_admin` | `ContractError::NotRelayOrAdmin`       |
+//! | `require_pending_admin`  | `ContractError::NotPendingAdmin`       |
+//! | `require_guardian`       | `ContractError::NotGuardian`           |
 
 #![cfg(test)]
 
-use soroban_sdk::testutils::Address as _;
-use soroban_sdk::{Address, Env};
+use soroban_sdk::{testutils::Address as _, Address, Env};
 
 use crate::types::ContractError;
-use crate::{SynapseCoreContract, SynapseCoreContractClient};
+use crate::admin;
 
-fn setup() -> (
-    Env,
-    SynapseCoreContractClient<'static>,
-    Address,
-    Address,
-    Address,
-) {
+// ─── require_admin ────────────────────────────────────────────────────────────
+
+#[test]
+fn test_require_admin_returns_not_admin_on_wrong_caller() {
     let env = Env::default();
-    let contract_id = env.register(SynapseCoreContract, ());
-    let client = SynapseCoreContractClient::new(&env, &contract_id);
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let caller = Address::generate(&env);
+
+    let result = admin::require_admin(&env, &caller, &admin);
+    assert_eq!(result, Err(ContractError::NotAdmin));
+}
+
+#[test]
+fn test_require_admin_succeeds_for_correct_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    assert_eq!(admin::require_admin(&env, &admin, &admin), Ok(()));
+}
+
+// ─── require_relay_or_admin ───────────────────────────────────────────────────
+
+#[test]
+fn test_require_relay_or_admin_returns_not_relay_or_admin_for_bystander() {
+    let env = Env::default();
+    env.mock_all_auths();
+
     let admin = Address::generate(&env);
     let relay = Address::generate(&env);
-    let guardian = Address::generate(&env);
+    let bystander = Address::generate(&env);
+
+    let result = admin::require_relay_or_admin(&env, &bystander, &admin, &relay);
+    assert_eq!(result, Err(ContractError::NotRelayOrAdmin));
+}
+
+#[test]
+fn test_require_relay_or_admin_succeeds_for_admin() {
+    let env = Env::default();
     env.mock_all_auths();
-    client.initialize(&admin, &relay, &guardian);
-    (env, client, admin, relay, guardian)
+
+    let admin = Address::generate(&env);
+    let relay = Address::generate(&env);
+
+    assert_eq!(admin::require_relay_or_admin(&env, &admin, &admin, &relay), Ok(()));
 }
 
 #[test]
-fn require_admin_failure_returns_not_admin() {
-    let (env, client, _admin, _relay, _guardian) = setup();
-    let stranger = Address::generate(&env);
-    let new_relay = Address::generate(&env);
-    let result = client.try_set_relay_signer(&stranger, &new_relay);
-    assert_eq!(result, Err(Ok(ContractError::NotAdmin)));
+fn test_require_relay_or_admin_succeeds_for_relay() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let relay = Address::generate(&env);
+
+    assert_eq!(admin::require_relay_or_admin(&env, &relay, &admin, &relay), Ok(()));
+}
+
+// ─── require_pending_admin ────────────────────────────────────────────────────
+
+#[test]
+fn test_require_pending_admin_returns_not_pending_admin_for_wrong_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let pending = Address::generate(&env);
+    let caller = Address::generate(&env);
+
+    let result = admin::require_pending_admin(&env, &caller, &pending);
+    assert_eq!(result, Err(ContractError::NotPendingAdmin));
 }
 
 #[test]
-fn require_relay_or_admin_failure_returns_not_relay_or_admin() {
-    let (env, client, _admin, _relay, _guardian) = setup();
-    let stranger = Address::generate(&env);
-    let result = client.try_register_callback(&stranger, &1u64, &100i128);
-    assert_eq!(result, Err(Ok(ContractError::NotRelayOrAdmin)));
+fn test_require_pending_admin_succeeds_for_correct_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let pending = Address::generate(&env);
+    assert_eq!(admin::require_pending_admin(&env, &pending, &pending), Ok(()));
+}
+
+// ─── require_guardian ─────────────────────────────────────────────────────────
+
+#[test]
+fn test_require_guardian_returns_not_guardian_for_wrong_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let guardian = Address::generate(&env);
+    let caller = Address::generate(&env);
+
+    let result = admin::require_guardian(&env, &caller, &guardian);
+    assert_eq!(result, Err(ContractError::NotGuardian));
 }
 
 #[test]
-fn require_pending_admin_failure_returns_not_pending_admin() {
-    let (env, client, admin, _relay, _guardian) = setup();
-    let nominee = Address::generate(&env);
-    client.propose_admin(&admin, &nominee);
-    let stranger = Address::generate(&env);
-    let result = client.try_accept_admin(&stranger);
-    assert_eq!(result, Err(Ok(ContractError::NotPendingAdmin)));
+fn test_require_guardian_succeeds_for_correct_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let guardian = Address::generate(&env);
+    assert_eq!(admin::require_guardian(&env, &guardian, &guardian), Ok(()));
 }
 
-#[test]
-fn require_guardian_failure_returns_not_guardian() {
-    let (env, client, _admin, _relay, _guardian) = setup();
-    let stranger = Address::generate(&env);
-    let new_admin = Address::generate(&env);
-    let result = client.try_guardian_revoke_admin(&stranger, &new_admin);
-    assert_eq!(result, Err(Ok(ContractError::NotGuardian)));
-}
+// ─── Error codes are distinct ─────────────────────────────────────────────────
 
 #[test]
-fn admin_can_call_admin_gated() {
-    let (env, client, admin, _relay, _guardian) = setup();
-    let new_relay = Address::generate(&env);
-    assert_eq!(client.try_set_relay_signer(&admin, &new_relay), Ok(Ok(())));
+fn test_all_four_guard_failures_produce_distinct_error_codes() {
+    // This test is the key assertion for issue #483: all four guards must
+    // fail with different error codes so a caller can tell them apart.
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let a = Address::generate(&env);
+    let b = Address::generate(&env);
+    let c = Address::generate(&env);
+    let d = Address::generate(&env);
+    let wrong = Address::generate(&env);
+
+    let e1 = admin::require_admin(&env, &wrong, &a).unwrap_err();
+    let e2 = admin::require_relay_or_admin(&env, &wrong, &b, &c).unwrap_err();
+    let e3 = admin::require_pending_admin(&env, &wrong, &d).unwrap_err();
+    let e4 = admin::require_guardian(&env, &wrong, &a).unwrap_err();
+
+    // All four must be distinct.
+    assert_ne!(e1, e2, "require_admin and require_relay_or_admin share an error code");
+    assert_ne!(e1, e3, "require_admin and require_pending_admin share an error code");
+    assert_ne!(e1, e4, "require_admin and require_guardian share an error code");
+    assert_ne!(e2, e3, "require_relay_or_admin and require_pending_admin share an error code");
+    assert_ne!(e2, e4, "require_relay_or_admin and require_guardian share an error code");
+    assert_ne!(e3, e4, "require_pending_admin and require_guardian share an error code");
+
+    // Each must be the documented variant.
+    assert_eq!(e1, ContractError::NotAdmin);
+    assert_eq!(e2, ContractError::NotRelayOrAdmin);
+    assert_eq!(e3, ContractError::NotPendingAdmin);
+    assert_eq!(e4, ContractError::NotGuardian);
 }

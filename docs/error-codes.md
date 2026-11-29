@@ -17,18 +17,19 @@ in the error.
 
 | Code | Variant | Category | Retry-safe | Alert-worthy | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `ZeroAmount` | Validation | no | no | A supplied amount was zero or non-positive. Covers the transfer (`register_callback`) and treasury-withdrawal paths so a client can explain why a transfer failed (issue #472). |
-| 2 | `AmountExceedsCeiling` | Validation | no | no | The amount exceeded the resolved ceiling. |
-| 3 | `TagLimitExceeded` | Validation | no | no | More than `MAX_TAGS_PER_TRANSACTION` tags were supplied. The supplied count and the limit are emitted in a `taglimit` event so a client can render "you sent N, limit is M" (issue #471). |
-| 10 | `NotAdmin` | Auth | no | yes | `require_admin` failed: caller is authenticated but is not the admin (issue #469). |
-| 11 | `NotRelayOrAdmin` | Auth | no | yes | `require_relay_or_admin` failed: caller matches neither the relay signer nor the admin (issue #469). |
-| 12 | `NotPendingAdmin` | Auth | no | yes | `require_pending_admin` failed: caller is not the pending admin (issue #469). |
-| 13 | `NotGuardian` | Auth | no | yes | `require_guardian` failed: caller is not the emergency guardian (issue #469). |
-| 20 | `ContractPaused` | State | no | no | The contract is paused; the call was rejected. Use `get_pause_state` (issue #470) to discover this before submitting. |
-| 21 | `AlreadyExists` | State | no | no | A referenced entity already exists (e.g. duplicate transaction id). |
-| 22 | `NotFound` | Lookup | no | no | A referenced entity was not found. |
-| 23 | `NotInitialised` | State | no | no | The contract has not been initialised. |
-| 24 | `InsufficientTreasuryBalance` | Funds | no | yes | The treasury balance is too low for the withdrawal. |
+| 1 | `Unauthorized` | `Auth` | no | yes | Caller failed an authorization check. |
+| 2 | `NotFound` | `Lookup` | no | no | Referenced entity does not exist. |
+| 3 | `InvalidInput` | `Validation` | no | no | Arguments failed validation. |
+| 4 | `AlreadyExists` | `Validation` | no | no | Entity already present; drop the call. |
+| 5 | `InsufficientFunds` | `Funds` | no | yes | Balance too low to satisfy the operation. |
+| 6 | `DisputeClosed` | `State` | no | no | Operation attempted against a closed dispute. |
+| 7 | `StateConflict` | `State` | yes | no | Transient state mismatch; safe to retry. |
+| 8 | `Internal` | `Internal` | no | yes | Invariant violation; requires investigation. |
+| 9 | `NotAdmin` | `Auth` | no | yes | Caller failed the `require_admin` guard. Added by issue #483 to give each admin guard its own distinguishable error code. |
+| 10 | `NotRelayOrAdmin` | `Auth` | no | yes | Caller is neither relay signer nor admin (`require_relay_or_admin`). Added by issue #483. |
+| 11 | `NotPendingAdmin` | `Auth` | no | yes | Caller is not the pending admin (`require_pending_admin`). Added by issue #483. |
+| 12 | `NotGuardian` | `Auth` | no | yes | Caller is not the emergency guardian (`require_guardian`). Added by issue #483. |
+| 13 | `TreasuryReadError` | `Internal` | no | yes | Treasury balance could not be read from storage during a withdrawal; the withdrawal was aborted. Added by issue #481. |
 
 ## Issue coverage
 
