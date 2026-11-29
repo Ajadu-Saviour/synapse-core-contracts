@@ -177,24 +177,80 @@ pub fn render_last_events(env: &Env) -> Vec<String> {
 /// return value exposes — shows up in a comparison.
 pub fn render_ledger_state(env: &Env) -> Vec<String> {
     let snapshot = env.to_ledger_snapshot();
-    let mut rows: Vec<String> = snapshot
+    // Index the snapshot's keys once so each entry can be looked up directly
+    // instead of re-walking the full key set per row.
+    let mut index: Vec<(Vec<u8>, &(soroban_sdk::xdr::LedgerEntry, Option<u32>))> = snapshot
         .ledger_entries
         .iter()
-        .map(|(key, (entry, live_until))| {
-            let ttl = match live_until {
-                Some(l) => format!("{l}"),
-                None => "none".into(),
-            };
-            format!(
-                "{} => {} ttl={}",
-                xdr_hex(key.as_ref()),
-                xdr_hex(&entry.data),
-                ttl
-            )
-        })
+        .map(|(key, value)| (key.as_ref().to_vec(), value))
         .collect();
-    rows.sort();
+    index.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows: Vec<String> = Vec::with_capacity(index.len());
+    for (key_bytes, (entry, live_until)) in index {
+        let ttl = match live_until {
+            Some(l) => format!("{l}"),
+            None => "none".into(),
+        };
+        rows.push(format!(
+            "{} => {} ttl={}",
+            hex(&key_bytes),
+            xdr_hex(&entry.data),
+            ttl
+        ));
+    }
     rows
+}
+
+/// Render every contract event from the most recent invocation in a
+/// human-readable, one-field-per-line format.
+///
+/// Each event is prefixed with a numbered heading and each field is indented:
+///
+/// ```text
+/// --- event 1 ---
+///   topics: [sym:synapse, sym:reg]
+///   data:   {tx_id: str:"tx-1", …}
+///   xdr:    <hex>|<hex>
+/// --- event 2 ---
+///   ...
+/// ```
+///
+/// Built from [`render_last_events`], which returns groups of 3 lines per
+/// event. Use this in assertion messages so screen readers see one field per
+/// line instead of a dense single-line blob.
+pub fn render_last_events_readable(env: &Env) -> String {
+    let lines = render_last_events(env);
+    let mut out = String::new();
+    for (i, chunk) in lines.chunks(3).enumerate() {
+        out.push_str(&format!("--- event {} ---\n", i + 1));
+        for line in chunk {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out
+}
+
+/// Render every ledger entry in a human-readable, one-entry-per-line format.
+///
+/// Each entry is prefixed with a numbered heading and indented:
+///
+/// ```text
+/// --- ledger entry 1 ---
+///   key-xdr => entry-xdr ttl=<live_until>
+/// --- ledger entry 2 ---
+///   ...
+/// ```
+///
+/// Built from [`render_ledger_state`]. Use this in assertion messages so
+/// screen readers see one entry per line.
+pub fn render_ledger_state_readable(env: &Env) -> String {
+    let rows = render_ledger_state(env);
+    let mut out = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        out.push_str(&format!("--- ledger entry {} ---\n", i + 1));
+        out.push_str(&format!("  {row}\n"));
+    }
+    out
 }
 
 /// 64-bit FNV-1a. Used for compact per-step state digests; hand-rolled so the
