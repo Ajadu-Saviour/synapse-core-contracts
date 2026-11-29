@@ -109,8 +109,12 @@ pub fn require_pending_admin(
 pub fn require_guardian(
     env: &Env,
     caller: &Address,
-    guardian: &Address,
+    guardian: &Option<Address>,
 ) -> Result<(), ContractError> {
+    let guardian = match guardian {
+        Some(guardian) => guardian,
+        None => return Err(ContractError::GuardianNotSet),
+    };
     caller.require_auth();
     if caller != guardian {
         return Err(ContractError::NotGuardian);
