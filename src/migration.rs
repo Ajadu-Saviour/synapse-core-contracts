@@ -155,12 +155,19 @@ impl UpgradeSnapshot {
     ///
     /// Reads the live WASM hash and schema version from storage and stamps
     /// the current ledger sequence. Cheap: a constant number of reads.
-    pub fn capture(env: &Env) -> Self {
-        Self {
+    ///
+    /// The schema version is validated against the migration manifest via
+    /// [`compare_schema_versions`]; if the comparison fails the snapshot is
+    /// not produced and the error is surfaced to the caller (issue #441).
+    pub fn capture(env: &Env) -> Result<Self, ContractError> {
+        let schema_version = StorageClient::get_schema_version(env);
+        let manifest = StorageClient::get_migration_manifest(env);
+        compare_schema_versions(env, &manifest, schema_version, schema_version)?;
+        Ok(Self {
             wasm_hash: StorageClient::get_wasm_hash(env),
-            schema_version: StorageClient::get_schema_version(env),
+            schema_version,
             captured_at_ledger: env.ledger().sequence(),
-        }
+        })
     }
 
     /// Capture the current pre-upgrade state into the caller-provided
@@ -187,10 +194,13 @@ impl UpgradeSnapshot {
 
     /// Capture the current pre-upgrade state and persist it in one step.
     /// Call this immediately before swapping the WASM.
-    pub fn capture_and_store(env: &Env) -> Self {
-        let snapshot = Self::capture(env);
+    ///
+    /// Propagates any schema-comparison failure from [`Self::capture`] so the
+    /// caller observes the mismatch instead of silently proceeding.
+    pub fn capture_and_store(env: &Env) -> Result<Self, ContractError> {
+        let snapshot = Self::capture(env)?;
         snapshot.store(env);
-        snapshot
+        Ok(snapshot)
     }
 }
 
