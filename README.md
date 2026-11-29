@@ -46,6 +46,17 @@ Pending ──► Processing ──► Completed
 
 ---
 
+## Read-only queries
+
+These entry points do not mutate state and do not require admin auth, so a
+client can call them to discover contract state before submitting a write:
+
+- `get_pause_state() -> PauseState` — returns the current pause flag and, if
+  available, the reason recorded when the pause was engaged (issue #470). This
+  lets callers — including those relying on assistive tech to read the result —
+  learn the pause state up front, rather than discovering it only via a
+  rejected `register_callback` / `withdraw_treasury` call (`ContractPaused`).
+
 ## Module layout
 
 ```
@@ -325,11 +336,5 @@ wired.
 <!-- handsoff-issue-199 -->
 - #199: Restore entry points lost in the #176–#197 squash merges (un-quarantine 21 tests)
 
-<!-- handsoff-issue-438 -->
-- #438: Reject zero-amount treasury withdrawals before touching storage
-
-<!-- handsoff-issue-439 -->
-- #439: Tag limit should not be bypassed by duplicate tag entries
-
-<!-- handsoff-issue-440 -->
-- #440: Treasury balance read failure is swallowed during withdrawal
+<!-- handsoff-issue-442 -->
+- #442: Treasury withdrawal reports success when the balance read fails

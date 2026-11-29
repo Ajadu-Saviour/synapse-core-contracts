@@ -1,19 +1,18 @@
-.PHONY: check fmt clippy test wasm build bench setup mutants profile-diff
+.PHONY: check fmt clippy test wasm build bench setup hooks mutants profile-diff
 
 # Run the full local check suite — mirrors the CI job exactly.
 # A passing `make check` guarantees the same commit will pass CI.
-# Each stage prints a numbered banner; on failure the last line names the
-# stage that failed (e.g. `check failed: fmt`).
+# Each stage is run in order; on failure the stage name is printed before
+# exiting non-zero so contributors know exactly what broke.
 check:
-	@echo "[1/4] cargo fmt --check"
-	@cargo fmt --all -- --check || { echo "check failed: fmt"; exit 1; }
-	@echo "[2/4] cargo clippy"
-	@cargo clippy --all-targets -- -D warnings || { echo "check failed: clippy"; exit 1; }
-	@echo "[3/4] cargo test"
-	@cargo test --verbose || { echo "check failed: test"; exit 1; }
-	@echo "[4/4] cargo build (wasm)"
-	@GIT_COMMIT_HASH=$$(git rev-parse HEAD 2>/dev/null || echo unknown) \
-		cargo build --target wasm32-unknown-unknown --release || { echo "check failed: wasm"; exit 1; }
+	@$(MAKE) --no-print-directory _check-stage STAGE=fmt CMD='cargo fmt --all -- --check'
+	@$(MAKE) --no-print-directory _check-stage STAGE=clippy CMD='cargo clippy --all-targets -- -D warnings'
+	@$(MAKE) --no-print-directory _check-stage STAGE=test CMD='cargo test --verbose'
+	@$(MAKE) --no-print-directory _check-stage STAGE=wasm CMD='GIT_COMMIT_HASH=$$(git rev-parse HEAD 2>/dev/null || echo unknown) cargo build --target wasm32-unknown-unknown --release'
+
+# Internal helper: run a single check stage and name it on failure.
+_check-stage:
+	@$(CMD) || { echo "make check: stage '$(STAGE)' failed" >&2; exit 1; }
 
 # ── Individual targets ────────────────────────────────────────────────────────
 
@@ -63,6 +62,12 @@ profile-diff:
 setup:
 	git config core.hooksPath .git-hooks
 	@echo "Pre-commit hook installed. Run 'make check' to verify your environment."
+
+## Install the pre-commit hook (runs cargo fmt --check and cargo clippy).
+## Equivalent to: git config core.hooksPath .git-hooks
+hooks:
+	git config core.hooksPath .git-hooks
+	@echo "Pre-commit hook installed (core.hooksPath = .git-hooks)."
 
 ## Run cargo-mutants against core contract logic (issue #128).
 ##
