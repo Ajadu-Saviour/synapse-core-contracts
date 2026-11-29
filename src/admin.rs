@@ -33,7 +33,7 @@ use soroban_sdk::Address;
 
 use crate::types::ContractError;
 
-/// Requires that `caller` is the stored `admin`.
+/// Require that `caller` is the current admin and has authorised the call.
 ///
 /// Authenticates `caller` via `require_auth()` and then compares it against
 /// `admin`. Returns [`ContractError::NotAdmin`] when the caller is
@@ -82,7 +82,6 @@ pub fn require_relay_or_admin(
 /// - [`ContractError::NotPendingAdmin`] — caller is not the pending admin.
 pub fn require_pending_admin(
     caller: &Address,
-    pending_admin: &Address,
 ) -> Result<(), ContractError> {
     caller.require_auth();
     if caller != pending_admin {
